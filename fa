@@ -1,0 +1,357 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { 
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, 
+  ComposedChart
+} from 'recharts';
+import { 
+  Users, Clock, Calendar as CalendarIcon, Filter, 
+  Activity, Video, Presentation, Plus, Loader2, AlertCircle
+} from 'lucide-react';
+
+const CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQNmmC86--2jXLBohGIzfm0byw6oJqDpxhDSWOBVEE4I2wxN7mClwjod7IEsJnZAE9-l3m5je2-Iuvz/pub?gid=1502865837&single=true&output=csv';
+
+export default function App() {
+  const [data, setData] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [filterDate, setFilterDate] = useState('All');
+  const [filterFaculty, setFilterFaculty] = useState('All');
+
+  useEffect(() => {
+    const fetchCSV = async () => {
+      try {
+        const response = await fetch(CSV_URL);
+        if (!response.ok) throw new Error('Network response was not ok');
+        const csvText = await response.text();
+        
+        const lines = csvText.split(/\r?\n/);
+        const parsedData = [];
+        let lastDate = '';
+
+        // Skip header row (i = 1)
+        for (let i = 1; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line) continue;
+
+          // Parse CSV line handling potential quotes
+          const row = line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(v => v.replace(/^"|"$/g, '').trim());
+          
+          if (row.length < 2 || !row[1]) continue;
+
+          if (row[0]) lastDate = row[0];
+          const dateStr = row[0] || lastDate;
+          const faculty = row[1];
+          const paidClassStr = row[2] || '0';
+          const youtubeStr = row[3] || '0';
+          const recordingStr = row[4] || '0';
+
+          const status = (paidClassStr.toLowerCase().includes('leave') || faculty.toLowerCase().includes('leave')) 
+            ? 'On Leave' : 'Present';
+
+          parsedData.push({
+            id: i,
+            date: dateStr,
+            faculty: faculty,
+            paidClass: parseFloat(paidClassStr) || 0,
+            youtube: parseFloat(youtubeStr) || 0,
+            recording: parseFloat(recordingStr) || 0,
+            status: status
+          });
+        }
+        setData(parsedData);
+        setLoading(false);
+      } catch (err) {
+        console.error("Failed to fetch CSV:", err);
+        setError("Failed to load data from Google Sheets.");
+        setLoading(false);
+      }
+    };
+
+    fetchCSV();
+  }, []);
+
+  // Derive unique lists for dropdowns
+  const uniqueDates = useMemo(() => ['All', ...new Set(data.map(d => d.date))], [data]);
+  const uniqueFaculties = useMemo(() => ['All', ...new Set(data.map(d => d.faculty))], [data]);
+
+  // Filtered data based on selections
+  const filteredData = useMemo(() => {
+    return data.filter(item => {
+      const matchDate = filterDate === 'All' || item.date === filterDate;
+      const matchFaculty = filterFaculty === 'All' || item.faculty === filterFaculty;
+      return matchDate && matchFaculty;
+    }).map(item => ({
+      ...item,
+      totalHours: Number((item.paidClass + item.youtube + item.recording).toFixed(2))
+    }));
+  }, [data, filterDate, filterFaculty]);
+
+  // Aggregate data for charts (group by faculty)
+  const chartData = useMemo(() => {
+    const grouped = filteredData.reduce((acc, curr) => {
+      if (!acc[curr.faculty]) {
+        acc[curr.faculty] = { name: curr.faculty, paidClass: 0, youtube: 0, recording: 0, totalHours: 0 };
+      }
+      acc[curr.faculty].paidClass += curr.paidClass;
+      acc[curr.faculty].youtube += curr.youtube;
+      acc[curr.faculty].recording += curr.recording;
+      acc[curr.faculty].totalHours += curr.totalHours;
+      return acc;
+    }, {});
+    
+    // Format numbers nicely for charts
+    return Object.values(grouped).map(item => ({
+      ...item,
+      paidClass: Number(item.paidClass.toFixed(2)),
+      youtube: Number(item.youtube.toFixed(2)),
+      recording: Number(item.recording.toFixed(2)),
+      totalHours: Number(item.totalHours.toFixed(2)),
+    })).sort((a, b) => b.totalHours - a.totalHours); // Sort by total hours descending
+  }, [filteredData]);
+
+  // Calculate top-level KPIs
+  const totalHoursPeriod = filteredData.reduce((sum, item) => sum + item.totalHours, 0).toFixed(2);
+  const totalPaidClass = filteredData.reduce((sum, item) => sum + item.paidClass, 0).toFixed(2);
+  const activeFacultiesCount = new Set(filteredData.filter(d => d.status === 'Present').map(d => d.faculty)).size;
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center text-slate-500">
+        <Loader2 className="h-8 w-8 animate-spin mb-4 text-blue-600" />
+        <p>Loading live data from Google Sheets...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center text-red-500">
+        <AlertCircle className="h-8 w-8 mb-4" />
+        <p>{error}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans">
+      
+      {/* Header */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex justify-between items-center">
+          <div className="flex items-center space-x-3">
+            <div className="p-2 bg-blue-600 rounded-lg">
+              <Activity className="h-6 w-6 text-white" />
+            </div>
+            <h1 className="text-2xl font-bold text-slate-800 tracking-tight">Faculty Utilisation</h1>
+          </div>
+          
+          <div className="flex space-x-3">
+            <button className="flex items-center px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium transition-colors">
+              Export Data
+            </button>
+            <button className="flex items-center px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors shadow-sm">
+              <Plus className="h-4 w-4 mr-2" />
+              Log Entry
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        
+        {/* Filters Section */}
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-8 flex flex-col sm:flex-row gap-4 items-end">
+          <div className="flex-1 w-full">
+            <label className="block text-sm font-medium text-slate-500 mb-1 flex items-center">
+              <CalendarIcon className="h-4 w-4 mr-1" /> Date Filter
+            </label>
+            <select 
+              value={filterDate}
+              onChange={(e) => setFilterDate(e.target.value)}
+              className="w-full border-slate-300 rounded-lg shadow-sm focus:ring-blue-500 focus:border-blue-500 p-2 border bg-slate-50"
+            >
+              {uniqueDates.map(date => (
+                <option key={date} value={date}>{date === 'All' ? 'All Dates' : date}</option>
+              ))}
+            </select>
+          </div>
+          
+          <div className="flex-1 w-full">
+            <label className="block text-sm font-medium text-slate-500 mb-1 flex items-center">
+              <Users className="h-4 w-4 mr-1" /> Faculty Filter
+            </label>
+            <select 
+              value={filterFaculty}
+              onChange={(e) => setFilterFaculty(e.target.value)}
+              className="w-full border-slate-300 rounded-lg shadow-sm focus:ring-blue-500 focus:border-blue-500 p-2 border bg-slate-50"
+            >
+              {uniqueFaculties.map(fac => (
+                <option key={fac} value={fac}>{fac}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* KPI Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
+            <div className="p-3 bg-blue-50 text-blue-600 rounded-lg">
+              <Clock className="h-8 w-8" />
+            </div>
+            <div>
+              <p className="text-sm font-medium text-slate-500">Total Hours Logged</p>
+              <p className="text-3xl font-bold text-slate-800">{totalHoursPeriod}<span className="text-sm font-normal text-slate-400 ml-1">hrs</span></p>
+            </div>
+          </div>
+          
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
+            <div className="p-3 bg-emerald-50 text-emerald-600 rounded-lg">
+              <Presentation className="h-8 w-8" />
+            </div>
+            <div>
+              <p className="text-sm font-medium text-slate-500">Total Paid Classes</p>
+              <p className="text-3xl font-bold text-slate-800">{totalPaidClass}<span className="text-sm font-normal text-slate-400 ml-1">hrs</span></p>
+            </div>
+          </div>
+
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
+            <div className="p-3 bg-purple-50 text-purple-600 rounded-lg">
+              <Users className="h-8 w-8" />
+            </div>
+            <div>
+              <p className="text-sm font-medium text-slate-500">Active Faculty</p>
+              <p className="text-3xl font-bold text-slate-800">{activeFacultiesCount}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Charts Section */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
+          
+          {/* Chart 1: Total Hours Overview */}
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+            <h3 className="text-lg font-semibold text-slate-800 mb-6 flex items-center">
+              <Activity className="h-5 w-5 mr-2 text-slate-400" />
+              Total Workload Overview
+            </h3>
+            <div className="h-80 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis 
+                    dataKey="name" 
+                    tick={{ fontSize: 12, fill: '#64748b' }} 
+                    angle={-45} 
+                    textAnchor="end" 
+                    height={60} 
+                  />
+                  <YAxis tick={{ fontSize: 12, fill: '#64748b' }} />
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                    cursor={{ fill: '#f8fafc' }}
+                  />
+                  <Bar dataKey="totalHours" name="Total Hours" fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={50} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Chart 2: Task Breakdown */}
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+            <h3 className="text-lg font-semibold text-slate-800 mb-6 flex items-center">
+              <Filter className="h-5 w-5 mr-2 text-slate-400" />
+              Task Breakdown
+            </h3>
+            <div className="h-80 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis 
+                    dataKey="name" 
+                    tick={{ fontSize: 12, fill: '#64748b' }} 
+                    angle={-45} 
+                    textAnchor="end" 
+                    height={60} 
+                  />
+                  <YAxis tick={{ fontSize: 12, fill: '#64748b' }} />
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                    cursor={{ fill: '#f8fafc' }}
+                  />
+                  <Legend wrapperStyle={{ paddingTop: '20px' }} />
+                  <Bar dataKey="paidClass" name="Paid Class" stackId="a" fill="#10b981" />
+                  <Bar dataKey="youtube" name="YouTube" stackId="a" fill="#ef4444" />
+                  <Bar dataKey="recording" name="Recording" stackId="a" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+        </div>
+
+        {/* Data Table Section */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-6 py-5 border-b border-slate-200 bg-slate-50 flex justify-between items-center">
+            <h3 className="text-lg font-semibold text-slate-800">Detailed Daily Logs</h3>
+            <span className="text-sm text-slate-500">Showing {filteredData.length} entries</span>
+          </div>
+          
+          <div className="overflow-x-auto">
+            <table className="w-full whitespace-nowrap text-left text-sm">
+              <thead className="bg-white text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="px-6 py-4 font-medium">Date</th>
+                  <th className="px-6 py-4 font-medium">Faculty</th>
+                  <th className="px-6 py-4 font-medium">Status</th>
+                  <th className="px-6 py-4 font-medium text-right">Paid Class (hrs)</th>
+                  <th className="px-6 py-4 font-medium text-right flex justify-end items-center"><Video className="w-4 h-4 mr-1"/> YouTube (hrs)</th>
+                  <th className="px-6 py-4 font-medium text-right">Recording (hrs)</th>
+                  <th className="px-6 py-4 font-medium text-right text-slate-800">Total Hours</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredData.length > 0 ? (
+                  filteredData.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="px-6 py-4 font-medium text-slate-700">
+                        {row.date}
+                      </td>
+                      <td className="px-6 py-4 font-medium text-slate-900">{row.faculty}</td>
+                      <td className="px-6 py-4">
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                          row.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-800'
+                        }`}>
+                          {row.status}
+                        </span>
+                      </td>
+                      
+                      {row.status === 'On Leave' ? (
+                        <td colSpan="4" className="px-6 py-4 text-center text-slate-400 italic">
+                          On Leave
+                        </td>
+                      ) : (
+                        <>
+                          <td className="px-6 py-4 text-right text-slate-600">{row.paidClass || '-'}</td>
+                          <td className="px-6 py-4 text-right text-slate-600">{row.youtube || '-'}</td>
+                          <td className="px-6 py-4 text-right text-slate-600">{row.recording || '-'}</td>
+                          <td className="px-6 py-4 text-right font-bold text-slate-800">{row.totalHours}</td>
+                        </>
+                      )}
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan="7" className="px-6 py-12 text-center text-slate-500">
+                      No data found for the selected filters.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </main>
+    </div>
+  );
+}
